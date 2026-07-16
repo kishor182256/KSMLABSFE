@@ -22,6 +22,8 @@ import {
   Radio,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
+import { getJobDownloadUrl, type TextToSpeechJob, type VoiceProfile } from "../voice-studio-api/aiVoiceStudioApiClient";
+import { useBackendHealth, useGenerateSpeech, useRegisterVoice, useVoices } from "../voice-studio-server-state/useAiVoiceStudioServerState";
 
 const STEPS = [
   { id: "voice", label: "Voice Upload", icon: Mic, sublabel: "Record or upload" },
@@ -48,7 +50,7 @@ Our AI-powered voice studio gives you full control over how your content sounds.
 
 The result? Studio-quality audio, on demand, at a fraction of the time and cost. Let's get started.`;
 
-function WaveformBars({ active }: { active: boolean }) {
+const WaveformBars = ({ active }: { active: boolean }) => {
   const bars = Array.from({ length: 36 }, (_, i) => i);
   return (
     <div className="flex items-center gap-px h-10">
@@ -77,9 +79,9 @@ function WaveformBars({ active }: { active: boolean }) {
       ))}
     </div>
   );
-}
+};
 
-function QualityMeter({ label, value }: { label: string; value: number }) {
+const QualityMeter = ({ label, value }: { label: string; value: number }) => {
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between text-xs">
@@ -96,17 +98,43 @@ function QualityMeter({ label, value }: { label: string; value: number }) {
       </div>
     </div>
   );
-}
+};
 
-function StepVoiceUpload({ hasVoice, setHasVoice }: { hasVoice: boolean; setHasVoice: (v: boolean) => void }) {
+const StepVoiceUpload = ({
+  hasVoice,
+  setHasVoice,
+  voiceProfile,
+  setVoiceProfile,
+}: {
+  hasVoice: boolean;
+  setHasVoice: (v: boolean) => void;
+  voiceProfile: VoiceProfile | null;
+  setVoiceProfile: (voice: VoiceProfile | null) => void;
+}) => {
   const [isDragging, setIsDragging] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
+  const registerVoice = useRegisterVoice();
+
+  const handleFile = useCallback((file: File) => {
+    registerVoice.mutate(
+      { sample: file, name: file.name.replace(/\.[^.]+$/, ""), language: "en" },
+      {
+        onSuccess: (voice) => {
+          setVoiceProfile(voice);
+          setHasVoice(true);
+        },
+      }
+    );
+  }, [registerVoice, setHasVoice, setVoiceProfile]);
 
   const handleDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
-    setHasVoice(true);
-  }, [setHasVoice]);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      handleFile(file);
+    }
+  }, [handleFile]);
 
   return (
     <div className="space-y-6">
@@ -122,15 +150,33 @@ function StepVoiceUpload({ hasVoice, setHasVoice }: { hasVoice: boolean; setHasV
           onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
           onDragLeave={() => setIsDragging(false)}
           onDrop={handleDrop}
-          onClick={() => setHasVoice(true)}
           className="border-2 border-dashed rounded-xl p-12 text-center cursor-pointer transition-colors"
           style={{ borderColor: isDragging ? "#111111" : "#e5e5e5", backgroundColor: isDragging ? "#f5f5f5" : "transparent" }}
         >
+          <input
+            id="voice-file-input"
+            type="file"
+            accept="audio/*"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) {
+                handleFile(file);
+              }
+            }}
+          />
           <div className="w-12 h-12 rounded-full bg-muted flex items-center justify-center mx-auto mb-4">
             <Upload size={20} className="text-muted-foreground" />
           </div>
-          <p className="text-sm font-medium">Drop your audio file here</p>
+          <label htmlFor="voice-file-input" className="text-sm font-medium cursor-pointer">
+            {registerVoice.isPending ? "Registering voice..." : "Drop your audio file here"}
+          </label>
           <p className="text-muted-foreground text-xs mt-1">WAV, MP3, FLAC · up to 200MB</p>
+          {registerVoice.isError && (
+            <p className="text-xs mt-3 text-muted-foreground">
+              Backend upload failed. Start FastAPI at 127.0.0.1:8000 and try again.
+            </p>
+          )}
           <div className="mt-4 inline-flex items-center gap-2 text-xs text-muted-foreground bg-muted px-3 py-1.5 rounded-full">
             <Mic size={11} />
             Best results with studio-quality recordings
@@ -144,8 +190,8 @@ function StepVoiceUpload({ hasVoice, setHasVoice }: { hasVoice: boolean; setHasV
                 <Mic size={16} className="text-foreground" />
               </div>
               <div>
-                <p className="text-sm font-medium">sarah_voice_sample.wav</p>
-                <p className="text-xs text-muted-foreground font-mono">44.1kHz · Stereo · 2:14</p>
+                <p className="text-sm font-medium">{voiceProfile?.name || "Registered voice"}</p>
+                <p className="text-xs text-muted-foreground font-mono">{voiceProfile?.id ? `ID ${voiceProfile.id.slice(0, 8)}` : "44.1kHz / Stereo / 2:14"}</p>
               </div>
             </div>
             <div className="flex items-center gap-1.5">
@@ -212,9 +258,9 @@ function StepVoiceUpload({ hasVoice, setHasVoice }: { hasVoice: boolean; setHasV
       )}
     </div>
   );
-}
+};
 
-function StepScriptEditor({ script, setScript }: { script: string; setScript: (s: string) => void }) {
+const StepScriptEditor = ({ script, setScript }: { script: string; setScript: (s: string) => void }) => {
   const sentences = script.split(/[.!?]+/).filter((s) => s.trim().length > 5).length;
   const paragraphs = script.split(/\n\n+/).filter((p) => p.trim().length > 0).length;
   const words = script.trim() ? script.trim().split(/\s+/).length : 0;
@@ -295,13 +341,13 @@ function StepScriptEditor({ script, setScript }: { script: string; setScript: (s
       )}
     </div>
   );
-}
+};
 
-function StepVoiceSettings({ emotion, setEmotion, speed, setSpeed, pauseLength, setPauseLength }: {
+const StepVoiceSettings = ({ emotion, setEmotion, speed, setSpeed, pauseLength, setPauseLength }: {
   emotion: string; setEmotion: (e: string) => void;
   speed: number; setSpeed: (n: number) => void;
   pauseLength: number; setPauseLength: (n: number) => void;
-}) {
+}) => {
   return (
     <div className="space-y-6">
       <div>
@@ -377,28 +423,66 @@ function StepVoiceSettings({ emotion, setEmotion, speed, setSpeed, pauseLength, 
       </div>
     </div>
   );
-}
+};
 
-function StepGenerate({ hasVoice, script }: { hasVoice: boolean; script: string }) {
+const StepGenerate = ({
+  hasVoice,
+  script,
+  voiceProfile,
+  emotion,
+  speed,
+  setGeneratedJob,
+}: {
+  hasVoice: boolean;
+  script: string;
+  voiceProfile: VoiceProfile | null;
+  emotion: string;
+  speed: number;
+  setGeneratedJob: (job: TextToSpeechJob | null) => void;
+}) => {
   const [generating, setGenerating] = useState(false);
   const [done, setDone] = useState(false);
   const [progress, setProgress] = useState<number[]>([]);
   const [playingIndex, setPlayingIndex] = useState<number | null>(null);
   const [bgMusic, setBgMusic] = useState(false);
   const [sfx, setSfx] = useState(false);
+  const generateSpeech = useGenerateSpeech();
 
   const displayParagraphs = (script.split(/\n\n+/).filter((p) => p.trim().length > 0).length > 0
     ? script.split(/\n\n+/).filter((p) => p.trim().length > 0)
     : ["Welcome to the future of audio production.", "Every great piece of audio starts with a vision.", "Our AI-powered voice studio gives you full control.", "The result? Studio-quality audio, on demand."]);
 
   const handleGenerate = () => {
-    if (!hasVoice) return;
+    if (!hasVoice || !voiceProfile) return;
     setGenerating(true);
     setDone(false);
     setProgress([]);
+    setGeneratedJob(null);
     let current = 0;
     const tick = () => {
-      if (current >= displayParagraphs.length) { setGenerating(false); setDone(true); return; }
+      if (current >= displayParagraphs.length) {
+        generateSpeech.mutate(
+          {
+            voiceId: voiceProfile.id,
+            text: script,
+            emotion,
+            speed,
+            outputFormat: "wav",
+            engine: "dummy",
+          },
+          {
+            onSuccess: (job) => {
+              setGeneratedJob(job);
+              setGenerating(false);
+              setDone(true);
+            },
+            onError: () => {
+              setGenerating(false);
+            },
+          }
+        );
+        return;
+      }
       setProgress((prev) => [...prev, current]);
       current++;
       setTimeout(tick, 700 + Math.random() * 500);
@@ -417,6 +501,13 @@ function StepGenerate({ hasVoice, script }: { hasVoice: boolean; script: string 
         <div className="flex items-center gap-2 p-3 rounded-lg bg-muted text-sm">
           <AlertCircle size={14} className="shrink-0 text-muted-foreground" />
           <span className="text-muted-foreground">No voice profile loaded. Go back to Step 1 first.</span>
+        </div>
+      )}
+
+      {generateSpeech.isError && (
+        <div className="flex items-center gap-2 p-3 rounded-lg bg-muted text-sm">
+          <AlertCircle size={14} className="shrink-0 text-muted-foreground" />
+          <span className="text-muted-foreground">Generation failed. Check that the FastAPI backend is running.</span>
         </div>
       )}
 
@@ -512,15 +603,20 @@ function StepGenerate({ hasVoice, script }: { hasVoice: boolean; script: string 
       </button>
     </div>
   );
-}
+};
 
-function StepExport() {
+const StepExport = ({ generatedJob }: { generatedJob: TextToSpeechJob | null }) => {
   const [format, setFormat] = useState<"wav" | "mp3">("wav");
   const [quality, setQuality] = useState<"standard" | "high" | "lossless">("high");
   const [exporting, setExporting] = useState(false);
   const [exported, setExported] = useState(false);
 
   const handleExport = () => {
+    if (generatedJob) {
+      window.open(getJobDownloadUrl(generatedJob.id), "_blank", "noopener,noreferrer");
+      setExported(true);
+      return;
+    }
     setExporting(true);
     setTimeout(() => { setExporting(false); setExported(true); }, 1800);
   };
@@ -539,7 +635,7 @@ function StepExport() {
             { label: "Total Duration", value: "4:32" },
             { label: "Segments", value: "4" },
             { label: "Loudness", value: "−16 LUFS" },
-            { label: "Voice Profile", value: "sarah_v1.json" },
+            { label: "Job", value: generatedJob ? generatedJob.id.slice(0, 8) : "Not generated" },
           ].map((item) => (
             <div key={item.label}>
               <p className="text-xs font-mono text-muted-foreground mb-0.5">{item.label}</p>
@@ -612,22 +708,26 @@ function StepExport() {
       )}
     </div>
   );
-}
+};
 
-export default function App() {
+const VoiceStudioWorkflowApp = () => {
   const [activeStep, setActiveStep] = useState(0);
   const [hasVoice, setHasVoice] = useState(false);
   const [script, setScript] = useState(SAMPLE_SCRIPT);
   const [emotion, setEmotion] = useState("warm");
   const [speed, setSpeed] = useState(1.0);
   const [pauseLength, setPauseLength] = useState(8);
+  const [voiceProfile, setVoiceProfile] = useState<VoiceProfile | null>(null);
+  const [generatedJob, setGeneratedJob] = useState<TextToSpeechJob | null>(null);
+  const backendHealth = useBackendHealth();
+  const voices = useVoices();
 
   const stepComponents = [
-    <StepVoiceUpload key="voice" hasVoice={hasVoice} setHasVoice={setHasVoice} />,
+    <StepVoiceUpload key="voice" hasVoice={hasVoice} setHasVoice={setHasVoice} voiceProfile={voiceProfile} setVoiceProfile={setVoiceProfile} />,
     <StepScriptEditor key="script" script={script} setScript={setScript} />,
     <StepVoiceSettings key="settings" emotion={emotion} setEmotion={setEmotion} speed={speed} setSpeed={setSpeed} pauseLength={pauseLength} setPauseLength={setPauseLength} />,
-    <StepGenerate key="generate" hasVoice={hasVoice} script={script} />,
-    <StepExport key="export" />,
+    <StepGenerate key="generate" hasVoice={hasVoice} script={script} voiceProfile={voiceProfile} emotion={emotion} speed={speed} setGeneratedJob={setGeneratedJob} />,
+    <StepExport key="export" generatedJob={generatedJob} />,
   ];
 
   const stepStatus = (i: number) => {
@@ -648,7 +748,12 @@ export default function App() {
           </div>
           <span className="font-semibold tracking-tight">VoiceStudio</span>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3">          <span className="text-xs font-mono text-muted-foreground bg-muted px-2 py-1 rounded">
+            API {backendHealth.isSuccess ? "ONLINE" : backendHealth.isLoading ? "CHECKING" : "OFFLINE"}
+          </span>
+          <span className="text-xs font-mono text-muted-foreground bg-muted px-2 py-1 rounded">
+            VOICES {voices.data?.length ?? 0}
+          </span>
           <span className="text-xs font-mono text-muted-foreground bg-muted px-2 py-1 rounded">XTTS-v2 · F5-TTS</span>
           <div className="w-7 h-7 rounded-full bg-muted flex items-center justify-center text-xs font-medium">S</div>
         </div>
@@ -743,4 +848,6 @@ export default function App() {
       </div>
     </div>
   );
-}
+};
+
+export default VoiceStudioWorkflowApp;
