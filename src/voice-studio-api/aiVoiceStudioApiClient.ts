@@ -33,6 +33,8 @@ export type GenerateSpeechInput = {
   text: string;
   emotion: string;
   speed: number;
+  pauseSeconds?: number;
+  qualityMode?: "fast" | "balanced" | "high";
   outputFormat?: "wav" | "mp3";
   engine?: string;
 };
@@ -78,9 +80,11 @@ export const generateSpeech = async (input: GenerateSpeechInput): Promise<TextTo
     body: JSON.stringify({
       voice_id: input.voiceId,
       text: input.text,
-      engine: input.engine || "dummy",
+      engine: input.engine || "f5_tts",
       emotion: input.emotion,
       speed: input.speed,
+      pause_seconds: input.pauseSeconds ?? 0.8,
+      quality_mode: input.qualityMode || "balanced",
       output_format: input.outputFormat || "wav",
     }),
   });
@@ -89,4 +93,8 @@ export const generateSpeech = async (input: GenerateSpeechInput): Promise<TextTo
 
 export const getJobDownloadUrl = (jobId: string): string => {
   return `${API_BASE_URL}/tts/download/${jobId}`;
+};
+
+export const getJobAudioPreviewUrl = (jobId: string): string => {
+  return `${getJobDownloadUrl(jobId)}?preview=1`;
 };
