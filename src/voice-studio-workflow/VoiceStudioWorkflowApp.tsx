@@ -1,6 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import {
-  Mic,
   FileText,
   Sliders,
   Zap,
@@ -23,14 +22,14 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { getJobAudioPreviewUrl, getJobDownloadUrl, type TextToSpeechJob, type VoiceProfile } from "../voice-studio-api/aiVoiceStudioApiClient";
-import { useBackendHealth, useGenerateSpeech, useRegisterVoice, useVoices } from "../voice-studio-server-state/useAiVoiceStudioServerState";
+import { useBackendHealth, useGenerateSpeech, useRegisterVoice, useTranscribeVoiceSample, useVoices } from "../voice-studio-server-state/useAiVoiceStudioServerState";
 
 const STEPS = [
-  { id: "voice", label: "Voice Upload", icon: Mic, sublabel: "Record or upload" },
-  { id: "script", label: "Script Editor", icon: FileText, sublabel: "Write your content" },
-  { id: "settings", label: "Voice Settings", icon: Sliders, sublabel: "Emotion & pauses" },
-  { id: "generate", label: "Generate", icon: Zap, sublabel: "Clone & synthesize" },
-  { id: "export", label: "Export", icon: Download, sublabel: "WAV / MP3" },
+  { id: "script", label: "Text", icon: FileText, sublabel: "Write your content" },
+  { id: "language", label: "Language", icon: Radio, sublabel: "Choose output language" },
+  { id: "settings", label: "Voice Settings", icon: Sliders, sublabel: "Emotion & pacing" },
+  { id: "generate", label: "Generate", icon: Zap, sublabel: "Synthesize audio" },
+  { id: "export", label: "Export", icon: Download, sublabel: "Download file" },
 ];
 
 const EMOTIONS = [
@@ -40,6 +39,43 @@ const EMOTIONS = [
   { id: "serious", label: "Serious" },
   { id: "calm", label: "Calm" },
   { id: "confident", label: "Confident" },
+];
+
+const STYLE_OPTIONS = [
+  { id: "neutral", label: "Neutral" },
+  { id: "happy", label: "Happy" },
+  { id: "calm", label: "Calm" },
+  { id: "podcast", label: "Podcast" },
+  { id: "news", label: "News" },
+  { id: "storytelling", label: "Storytelling" },
+];
+
+const STYLE_REFERENCE_MAP: Record<string, string> = {
+  neutral: "references/neutral.wav",
+  happy: "references/happy.wav",
+  calm: "references/calm.wav",
+  podcast: "references/podcast.wav",
+  news: "references/news.wav",
+  storytelling: "references/storytelling.wav",
+  warm: "references/warm.wav",
+  excited: "references/excited.wav",
+  serious: "references/serious.wav",
+  confident: "references/confident.wav",
+};
+
+const SUPPORTED_VOICE_LANGUAGES = [
+  { code: "en", label: "English", engine: "F5-TTS" },
+  { code: "as", label: "Assamese", engine: "IndicF5" },
+  { code: "bn", label: "Bengali", engine: "IndicF5" },
+  { code: "gu", label: "Gujarati", engine: "IndicF5" },
+  { code: "hi", label: "Hindi", engine: "IndicF5" },
+  { code: "kn", label: "Kannada", engine: "IndicF5" },
+  { code: "ml", label: "Malayalam", engine: "IndicF5" },
+  { code: "mr", label: "Marathi", engine: "IndicF5" },
+  { code: "or", label: "Odia", engine: "IndicF5" },
+  { code: "pa", label: "Punjabi", engine: "IndicF5" },
+  { code: "ta", label: "Tamil", engine: "IndicF5" },
+  { code: "te", label: "Telugu", engine: "IndicF5" },
 ];
 
 const SAMPLE_SCRIPT = `Welcome to the future of audio production. Today, we're going to explore how artificial intelligence is transforming the way creators build compelling voice content.
@@ -100,196 +136,180 @@ const QualityMeter = ({ label, value }: { label: string; value: number }) => {
   );
 };
 
-const StepVoiceUpload = ({
-  hasVoice,
-  setHasVoice,
-  voiceProfile,
-  setVoiceProfile,
+const StepLanguageSelect = ({
+  language,
+  setLanguage,
+  selectedVoiceId,
+  setSelectedVoiceId,
   setGeneratedJob,
-  uploadedAudioUrl,
-  setUploadedAudioUrl,
+  setScript,
+  setVoiceTranscriptPending,
+  voices,
 }: {
-  hasVoice: boolean;
-  setHasVoice: (v: boolean) => void;
-  voiceProfile: VoiceProfile | null;
-  setVoiceProfile: (voice: VoiceProfile | null) => void;
+  language: string;
+  setLanguage: (language: string) => void;
+  selectedVoiceId: string | null;
+  setSelectedVoiceId: (id: string | null) => void;
   setGeneratedJob: (job: TextToSpeechJob | null) => void;
-  uploadedAudioUrl: string | null;
-  setUploadedAudioUrl: (url: string | null) => void;
+  setScript: (script: string) => void;
+  setVoiceTranscriptPending: (pending: boolean) => void;
+  voices?: VoiceProfile[];
 }) => {
-  const [isDragging, setIsDragging] = useState(false);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const uploadedAudioRef = useRef<HTMLAudioElement | null>(null);
+  const availableVoices = voices ?? [];
+  const voiceOptions = availableVoices.filter((voice) => voice.language === language);
+  const selectedVoice = voiceOptions.find((voice) => voice.id === selectedVoiceId) ?? voiceOptions[0];
+  const selectedLanguageLabel = SUPPORTED_VOICE_LANGUAGES.find((item) => item.code === language)?.label || language;
   const registerVoice = useRegisterVoice();
+  const transcribeVoiceSample = useTranscribeVoiceSample();
+  const uploadErrorMessage = registerVoice.error instanceof Error
+    ? registerVoice.error.message
+    : "Backend upload failed.";
+  const transcriptionErrorMessage = transcribeVoiceSample.error instanceof Error
+    ? transcribeVoiceSample.error.message
+    : "You can still type the script manually.";
 
-  const handleFile = useCallback((file: File) => {
-    setUploadedAudioUrl(URL.createObjectURL(file));
+  useEffect(() => {
+    if (selectedVoice?.id && selectedVoice.id !== selectedVoiceId) {
+      setSelectedVoiceId(selectedVoice.id);
+      return;
+    }
+    if (!selectedVoice && selectedVoiceId) {
+      setSelectedVoiceId(null);
+    }
+  }, [language, selectedVoice, selectedVoiceId, setSelectedVoiceId]);
+
+  const handleVoiceFile = useCallback((file: File) => {
     setGeneratedJob(null);
+    setVoiceTranscriptPending(true);
     registerVoice.mutate(
-      { sample: file, name: file.name.replace(/\.[^.]+$/, ""), language: "en" },
+      {
+        sample: file,
+        name: file.name.replace(/\.[^.]+$/, "") || "Untitled Voice",
+        language,
+      },
       {
         onSuccess: (voice) => {
-          setVoiceProfile(voice);
-          setHasVoice(true);
+          setSelectedVoiceId(voice.id);
+          transcribeVoiceSample.mutate(voice.id, {
+            onSuccess: (transcription) => {
+              setScript(transcription.text);
+            },
+            onSettled: () => {
+              setVoiceTranscriptPending(false);
+            },
+          });
+        },
+        onError: () => {
+          setVoiceTranscriptPending(false);
         },
       }
     );
-  }, [registerVoice, setGeneratedJob, setHasVoice, setUploadedAudioUrl, setVoiceProfile]);
-
-  const toggleUploadedAudio = useCallback(() => {
-    if (!uploadedAudioRef.current) return;
-    if (isPlaying) {
-      uploadedAudioRef.current.pause();
-      setIsPlaying(false);
-      return;
-    }
-    uploadedAudioRef.current.play();
-    setIsPlaying(true);
-  }, [isPlaying]);
-
-  const handleDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    setIsDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) {
-      handleFile(file);
-    }
-  }, [handleFile]);
+  }, [language, registerVoice, setGeneratedJob, setScript, setSelectedVoiceId, setVoiceTranscriptPending, transcribeVoiceSample]);
 
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-xl font-semibold tracking-tight">Voice Profile</h2>
+        <h2 className="text-xl font-semibold tracking-tight">Output Language</h2>
         <p className="text-muted-foreground mt-1 text-sm">
-          Upload a clean voice recording (30–120 seconds) to create your voice profile.
+          Choose your desired language and voice for the generated audio.
         </p>
       </div>
 
-      {!hasVoice ? (
-        <div
-          onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
-          onDragLeave={() => setIsDragging(false)}
-          onDrop={handleDrop}
-          className="border-2 border-dashed rounded-xl p-12 text-center cursor-pointer transition-colors"
-          style={{ borderColor: isDragging ? "#111111" : "#e5e5e5", backgroundColor: isDragging ? "#f5f5f5" : "transparent" }}
-        >
-          <input
-            id="voice-file-input"
-            type="file"
-            accept="audio/*"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) {
-                handleFile(file);
-              }
-            }}
-          />
-          <div className="w-12 h-12 rounded-full bg-muted flex items-center justify-center mx-auto mb-4">
-            <Upload size={20} className="text-muted-foreground" />
-          </div>
-          <label htmlFor="voice-file-input" className="text-sm font-medium cursor-pointer">
-            {registerVoice.isPending ? "Registering voice..." : "Drop your audio file here"}
-          </label>
-          <p className="text-muted-foreground text-xs mt-1">WAV, MP3, FLAC · up to 200MB</p>
-          {registerVoice.isError && (
-            <p className="text-xs mt-3 text-muted-foreground">
-              Backend upload failed. Start FastAPI at 127.0.0.1:8000 and try again.
-            </p>
-          )}
-          <div className="mt-4 inline-flex items-center gap-2 text-xs text-muted-foreground bg-muted px-3 py-1.5 rounded-full">
-            <Mic size={11} />
-            Best results with studio-quality recordings
-          </div>
-        </div>
-      ) : (
-        <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="border border-border rounded-xl p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-lg bg-muted flex items-center justify-center">
-                <Mic size={16} className="text-foreground" />
-              </div>
-              <div>
-                <p className="text-sm font-medium">{voiceProfile?.name || "Registered voice"}</p>
-                <p className="text-xs text-muted-foreground font-mono">{voiceProfile?.id ? `ID ${voiceProfile.id.slice(0, 8)}` : "44.1kHz / Stereo / 2:14"}</p>
-                {voiceProfile?.sample_path && (
-                  <p className="text-xs text-muted-foreground font-mono truncate max-w-72">
-                    Source {voiceProfile.sample_path}
-                  </p>
-                )}
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <CheckCircle size={14} className="text-foreground" />
-              <span className="text-xs font-mono">LOADED</span>
-            </div>
-          </div>
-
-          {uploadedAudioUrl && (
-            <audio
-              ref={uploadedAudioRef}
-              src={uploadedAudioUrl}
-              onEnded={() => setIsPlaying(false)}
-              className="hidden"
-            />
-          )}
-
-          <div className="py-1 cursor-pointer" onClick={toggleUploadedAudio}>
-            <WaveformBars active={isPlaying} />
-          </div>
-
-          <div className="flex items-center gap-3">
-            <button
-              onClick={toggleUploadedAudio}
-              className="w-7 h-7 rounded-full bg-foreground flex items-center justify-center transition-opacity hover:opacity-80"
-            >
-              {isPlaying ? <Pause size={12} className="text-background" /> : <Play size={12} className="text-background ml-px" />}
-            </button>
-            <div className="flex-1 h-px bg-border relative">
-              <div className="absolute left-0 top-1/2 -translate-y-1/2 w-1/3 h-px bg-foreground" />
-              <div className="absolute w-2 h-2 rounded-full bg-foreground -translate-y-1/2 top-1/2" style={{ left: "33%" }} />
-            </div>
-            <span className="text-xs font-mono text-muted-foreground">{isPlaying ? "ON" : "OFF"}</span>
-          </div>
-        </motion.div>
-      )}
-
-      {hasVoice && (
-        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.15 }} className="space-y-4">
-          <div className="border border-border rounded-xl p-5 space-y-4">
-            <div className="flex items-center gap-2">
-              <Sparkles size={13} className="text-muted-foreground" />
-              <span className="text-sm font-medium">Quality Analysis</span>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <QualityMeter label="CLARITY" value={94} />
-              <QualityMeter label="SNR" value={87} />
-              <QualityMeter label="CONSISTENCY" value={91} />
-              <QualityMeter label="NATURALNESS" value={89} />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-3">
-            {[
-              { label: "Noise Level", value: "−42 dB" },
-              { label: "Peak Level", value: "−3.2 dBFS" },
-              { label: "Silence Ratio", value: "18%" },
-            ].map((item) => (
-              <div key={item.label} className="border border-border rounded-lg p-3 text-center">
-                <p className="text-xs text-muted-foreground mb-1">{item.label}</p>
-                <p className="font-mono text-sm font-medium">{item.value}</p>
-              </div>
+      <div className="border border-border rounded-xl p-5 space-y-4">
+        <div>
+          <label htmlFor="language-select" className="text-sm font-medium">Language</label>
+          <select
+            id="language-select"
+            value={language}
+            onChange={(event) => setLanguage(event.target.value)}
+            className="mt-2 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm focus:outline-none"
+          >
+            {SUPPORTED_VOICE_LANGUAGES.map((item) => (
+              <option key={item.code} value={item.code}>
+                {item.label}
+              </option>
             ))}
-          </div>
+          </select>
+        </div>
 
-          <div className="flex items-start gap-2 p-3 rounded-lg bg-muted text-xs">
-            <CheckCircle size={13} className="mt-0.5 shrink-0 text-foreground" />
-            <span className="text-muted-foreground">
-              Voice profile ready. 256-dimension embedding stored as sarah_v1.json.
-            </span>
-          </div>
-        </motion.div>
-      )}
+        <div>
+          <p className="text-sm font-medium">Voice</p>
+          {voiceOptions.length > 0 ? (
+            <div className="space-y-2">
+              <select
+                id="voice-select"
+                value={selectedVoice?.id ?? ""}
+                onChange={(event) => setSelectedVoiceId(event.target.value)}
+                className="mt-2 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm focus:outline-none"
+              >
+                {voiceOptions.map((voice) => (
+                  <option key={voice.id} value={voice.id}>
+                    {voice.name} - {voice.id.slice(0, 8)}
+                  </option>
+                ))}
+              </select>
+              <p className="text-xs text-muted-foreground">
+                {selectedVoice?.description
+                  ? "Transcript ready for this voice."
+                  : "Transcript missing. It will be created on upload or generated automatically before IndicF5 runs."}
+              </p>
+            </div>
+          ) : (
+            <div className="rounded-lg border border-border bg-muted px-4 py-3 text-sm text-muted-foreground">
+              No voice profiles found for {selectedLanguageLabel}. Upload a voice in this language before generating.
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="border border-border rounded-xl p-5 space-y-3">
+        <div>
+          <p className="text-sm font-medium">Upload Voice For {selectedLanguageLabel}</p>
+          <p className="text-xs text-muted-foreground mt-1">
+            This registers a voice profile, selects it, and transcribes the upload into the script box.
+          </p>
+        </div>
+        <input
+          id="voice-upload-input"
+          type="file"
+          accept="audio/*"
+          className="hidden"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            if (file) {
+              handleVoiceFile(file);
+            }
+            event.currentTarget.value = "";
+          }}
+        />
+        <label
+          htmlFor="voice-upload-input"
+          className="flex items-center justify-center gap-2 rounded-lg border border-border px-4 py-3 text-sm font-medium cursor-pointer hover:bg-muted transition-colors"
+        >
+          <Upload size={15} />
+          {registerVoice.isPending ? "Uploading voice..." : `Upload ${selectedLanguageLabel} voice`}
+        </label>
+        {transcribeVoiceSample.isPending && (
+          <p className="text-xs text-muted-foreground">Transcribing uploaded audio into the script box...</p>
+        )}
+        {transcribeVoiceSample.isSuccess && (
+          <p className="text-xs text-muted-foreground">Voice selected and transcript added to Script Editor.</p>
+        )}
+        {registerVoice.isError && (
+          <p className="text-xs text-muted-foreground">Upload failed. {uploadErrorMessage}</p>
+        )}
+        {transcribeVoiceSample.isError && (
+          <p className="text-xs text-muted-foreground">Transcription failed. {transcriptionErrorMessage}</p>
+        )}
+      </div>
+
+      <div className="border border-border rounded-xl p-4 bg-muted text-sm">
+        <div className="flex items-center gap-2 mb-2">
+          <Sparkles size={14} className="text-muted-foreground" />
+          <span className="font-medium">Voice availability</span>
+        </div>
+        <p className="text-muted-foreground">{availableVoices.length > 0 ? `${availableVoices.length} voice profile${availableVoices.length === 1 ? "" : "s"} available in the backend.` : "No voice profiles available yet."}</p>
+      </div>
     </div>
   );
 };
@@ -377,8 +397,9 @@ const StepScriptEditor = ({ script, setScript }: { script: string; setScript: (s
   );
 };
 
-const StepVoiceSettings = ({ emotion, setEmotion, speed, setSpeed, pauseLength, setPauseLength }: {
+const StepVoiceSettings = ({ emotion, setEmotion, voiceStyle, setVoiceStyle, speed, setSpeed, pauseLength, setPauseLength }: {
   emotion: string; setEmotion: (e: string) => void;
+  voiceStyle: string; setVoiceStyle: (style: string) => void;
   speed: number; setSpeed: (n: number) => void;
   pauseLength: number; setPauseLength: (n: number) => void;
 }) => {
@@ -400,6 +421,11 @@ const StepVoiceSettings = ({ emotion, setEmotion, speed, setSpeed, pauseLength, 
     logVoiceSettingChange("speakingSpeed", speed.toFixed(1), nextSpeed.toFixed(1));
     setSpeed(nextSpeed);
   }, [logVoiceSettingChange, setSpeed, speed]);
+
+  const handleStyleChange = useCallback((nextStyle: string) => {
+    logVoiceSettingChange("style", voiceStyle, nextStyle);
+    setVoiceStyle(nextStyle);
+  }, [logVoiceSettingChange, voiceStyle, setVoiceStyle]);
 
   const handlePauseLengthChange = useCallback((nextPauseLength: number) => {
     logVoiceSettingChange("paragraphPause", (pauseLength / 10).toFixed(1), (nextPauseLength / 10).toFixed(1));
@@ -460,6 +486,27 @@ const StepVoiceSettings = ({ emotion, setEmotion, speed, setSpeed, pauseLength, 
       </div>
 
       <div className="border border-border rounded-xl p-5 space-y-3">
+        <p className="text-sm font-medium">Speaking Style</p>
+        <div className="grid grid-cols-3 gap-2">
+          {STYLE_OPTIONS.map((option) => (
+            <button
+              key={option.id}
+              onClick={() => handleStyleChange(option.id)}
+              className="flex items-center justify-between px-3 py-2.5 rounded-lg border text-sm transition-all"
+              style={{
+                borderColor: voiceStyle === option.id ? "#111111" : "#e5e5e5",
+                backgroundColor: voiceStyle === option.id ? "#f5f5f5" : "transparent",
+                fontWeight: voiceStyle === option.id ? 500 : 400,
+              }}
+            >
+              {option.label}
+              {voiceStyle === option.id && <CheckCircle size={13} />}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="border border-border rounded-xl p-5 space-y-3">
         <p className="text-sm font-medium">Pronunciation Corrections</p>
         <div className="space-y-1">
           {[
@@ -484,22 +531,26 @@ const StepVoiceSettings = ({ emotion, setEmotion, speed, setSpeed, pauseLength, 
 };
 
 const StepGenerate = ({
-  hasVoice,
+  selectedVoiceId,
   script,
-  voiceProfile,
   emotion,
+  voiceStyle,
   speed,
   pauseLength,
   outputFormat,
+  language,
+  voiceTranscriptPending,
   setGeneratedJob,
 }: {
-  hasVoice: boolean;
+  selectedVoiceId: string | null;
   script: string;
-  voiceProfile: VoiceProfile | null;
   emotion: string;
+  voiceStyle: string;
   speed: number;
   pauseLength: number;
   outputFormat: "wav" | "mp3";
+  language: string;
+  voiceTranscriptPending: boolean;
   setGeneratedJob: (job: TextToSpeechJob | null) => void;
 }) => {
   const [generating, setGenerating] = useState(false);
@@ -509,13 +560,15 @@ const StepGenerate = ({
   const [bgMusic, setBgMusic] = useState(false);
   const [sfx, setSfx] = useState(false);
   const generateSpeech = useGenerateSpeech();
+  const generationErrorMessage = generateSpeech.error instanceof Error
+    ? generateSpeech.error.message
+    : "Check that the FastAPI backend is running.";
 
-  const displayParagraphs = (script.split(/\n\n+/).filter((p) => p.trim().length > 0).length > 0
-    ? script.split(/\n\n+/).filter((p) => p.trim().length > 0)
-    : ["Welcome to the future of audio production.", "Every great piece of audio starts with a vision.", "Our AI-powered voice studio gives you full control.", "The result? Studio-quality audio, on demand."]);
+  const displayParagraphs = script.split(/\n\n+/).filter((p) => p.trim().length > 0);
+  const canGenerate = Boolean(selectedVoiceId) && script.trim().length > 0 && !voiceTranscriptPending;
 
   const handleGenerate = () => {
-    if (!hasVoice || !voiceProfile) return;
+    if (!canGenerate || !selectedVoiceId) return;
     setGenerating(true);
     setDone(false);
     setProgress([]);
@@ -525,14 +578,14 @@ const StepGenerate = ({
       if (current >= displayParagraphs.length) {
         generateSpeech.mutate(
           {
-            voiceId: voiceProfile.id,
+            voiceId: selectedVoiceId,
             text: script,
             emotion,
             speed,
             pauseSeconds: pauseLength / 10,
             qualityMode: "balanced",
             outputFormat,
-            engine: "f5_tts",
+            language,
           },
           {
             onSuccess: (job) => {
@@ -561,17 +614,24 @@ const StepGenerate = ({
         <p className="text-muted-foreground mt-1 text-sm">Voice cloning via XTTS · Each paragraph synthesized independently and stitched.</p>
       </div>
 
-      {!hasVoice && (
+      {!selectedVoiceId && (
         <div className="flex items-center gap-2 p-3 rounded-lg bg-muted text-sm">
           <AlertCircle size={14} className="shrink-0 text-muted-foreground" />
-          <span className="text-muted-foreground">No voice profile loaded. Go back to Step 1 first.</span>
+          <span className="text-muted-foreground">No voice selected. Choose a language and voice in the previous step.</span>
+        </div>
+      )}
+
+      {voiceTranscriptPending && (
+        <div className="flex items-center gap-2 p-3 rounded-lg bg-muted text-sm">
+          <AlertCircle size={14} className="shrink-0 text-muted-foreground" />
+          <span className="text-muted-foreground">Voice transcription is still running. Generation will unlock when it finishes.</span>
         </div>
       )}
 
       {generateSpeech.isError && (
         <div className="flex items-center gap-2 p-3 rounded-lg bg-muted text-sm">
           <AlertCircle size={14} className="shrink-0 text-muted-foreground" />
-          <span className="text-muted-foreground">Generation failed. Check that the FastAPI backend is running.</span>
+          <span className="text-muted-foreground">Generation failed. {generationErrorMessage}</span>
         </div>
       )}
 
@@ -653,7 +713,7 @@ const StepGenerate = ({
 
       <button
         onClick={handleGenerate}
-        disabled={!hasVoice || generating}
+      disabled={!canGenerate || generating}
         className="w-full py-3 rounded-xl font-medium text-sm bg-foreground text-background transition-opacity flex items-center justify-center gap-2 disabled:opacity-30 disabled:cursor-not-allowed hover:opacity-80"
       >
         {generating ? (
@@ -672,25 +732,29 @@ const StepGenerate = ({
 const StepExport = ({
   generatedJob,
   setGeneratedJob,
-  voiceProfile,
+  selectedVoiceId,
   script,
   emotion,
+  voiceStyle,
   speed,
   pauseLength,
   outputFormat,
+  language,
+  voiceTranscriptPending,
   setOutputFormat,
-  uploadedAudioUrl,
 }: {
   generatedJob: TextToSpeechJob | null;
   setGeneratedJob: (job: TextToSpeechJob | null) => void;
-  voiceProfile: VoiceProfile | null;
+  selectedVoiceId: string | null;
   script: string;
   emotion: string;
+  voiceStyle: string;
   speed: number;
   pauseLength: number;
   outputFormat: "wav" | "mp3";
+  language: string;
+  voiceTranscriptPending: boolean;
   setOutputFormat: (format: "wav" | "mp3") => void;
-  uploadedAudioUrl: string | null;
 }) => {
   const [quality, setQuality] = useState<"standard" | "high" | "lossless">("high");
   const [exporting, setExporting] = useState(false);
@@ -701,20 +765,24 @@ const StepExport = ({
   const generateSpeech = useGenerateSpeech();
 
   const generatedJobMatchesFormat = generatedJob?.output_path?.toLowerCase().endsWith(`.${outputFormat}`) ?? false;
-  const previewAudioUrl = generatedJob ? getJobAudioPreviewUrl(generatedJob.id) : uploadedAudioUrl;
+  const previewAudioUrl = generatedJob ? getJobAudioPreviewUrl(generatedJob.id) : undefined;
   const paragraphCount = Math.max(1, script.split(/\n\n+/).filter((paragraph) => paragraph.trim().length > 0).length);
   const qualityModeByExportQuality = {
     standard: "fast",
     high: "balanced",
     lossless: "high",
   } as const;
+  const canExport = Boolean(selectedVoiceId) && script.trim().length > 0 && !voiceTranscriptPending;
   const currentExportSignature = JSON.stringify({
     outputFormat,
     quality,
     pauseSeconds: pauseLength / 10,
     speed,
     emotion,
+    voiceStyle,
+    language,
     script,
+    voiceId: selectedVoiceId,
   });
 
   useEffect(() => {
@@ -740,18 +808,18 @@ const StepExport = ({
       setExported(true);
       return;
     }
-    if (!voiceProfile) return;
+    if (!canExport || !selectedVoiceId) return;
     setExporting(true);
     generateSpeech.mutate(
       {
-        voiceId: voiceProfile.id,
+        voiceId: selectedVoiceId,
         text: script,
         emotion,
         speed,
         pauseSeconds: pauseLength / 10,
         qualityMode: qualityModeByExportQuality[quality],
         outputFormat,
-        engine: "f5_tts",
+        language,
       },
       {
         onSuccess: (job) => {
@@ -836,7 +904,7 @@ const StepExport = ({
           <div>
             <p className="text-sm font-medium">Preview Before Download</p>
             <p className="text-xs text-muted-foreground mt-0.5">
-              {generatedJob ? "Plays the generated audio job." : "Plays the uploaded voice sample before generation."}
+              {generatedJob ? "Plays the generated audio job." : "Preview will be available after generating audio."}
             </p>
           </div>
           <button
@@ -863,7 +931,7 @@ const StepExport = ({
 
       <button
         onClick={handleExport}
-        disabled={exporting || generateSpeech.isPending || !voiceProfile}
+        disabled={exporting || generateSpeech.isPending || !canExport}
         className="w-full py-3 rounded-xl font-medium text-sm transition-all flex items-center justify-center gap-2 disabled:opacity-40"
         style={{ backgroundColor: exported ? "#f5f5f5" : "#111111", color: exported ? "#111111" : "#ffffff", border: exported ? "1px solid #e5e5e5" : "none" }}
       >
@@ -889,37 +957,30 @@ const StepExport = ({
 
 const VoiceStudioWorkflowApp = () => {
   const [activeStep, setActiveStep] = useState(0);
-  const [hasVoice, setHasVoice] = useState(false);
-  const [script, setScript] = useState(SAMPLE_SCRIPT);
+  const [script, setScript] = useState("");
   const [emotion, setEmotion] = useState("warm");
+  const [voiceStyle, setVoiceStyle] = useState("podcast");
   const [speed, setSpeed] = useState(1.0);
   const [pauseLength, setPauseLength] = useState(8);
-  const [voiceProfile, setVoiceProfile] = useState<VoiceProfile | null>(null);
   const [generatedJob, setGeneratedJob] = useState<TextToSpeechJob | null>(null);
   const [outputFormat, setOutputFormat] = useState<"wav" | "mp3">("wav");
-  const [uploadedAudioUrl, setUploadedAudioUrl] = useState<string | null>(null);
+  const [language, setLanguage] = useState("en");
+  const [selectedVoiceId, setSelectedVoiceId] = useState<string | null>(null);
+  const [voiceTranscriptPending, setVoiceTranscriptPending] = useState(false);
   const backendHealth = useBackendHealth();
   const voices = useVoices();
 
-  useEffect(() => {
-    return () => {
-      if (uploadedAudioUrl) {
-        URL.revokeObjectURL(uploadedAudioUrl);
-      }
-    };
-  }, [uploadedAudioUrl]);
-
   const stepComponents = [
-    <StepVoiceUpload key="voice" hasVoice={hasVoice} setHasVoice={setHasVoice} voiceProfile={voiceProfile} setVoiceProfile={setVoiceProfile} setGeneratedJob={setGeneratedJob} uploadedAudioUrl={uploadedAudioUrl} setUploadedAudioUrl={setUploadedAudioUrl} />,
     <StepScriptEditor key="script" script={script} setScript={setScript} />,
-    <StepVoiceSettings key="settings" emotion={emotion} setEmotion={setEmotion} speed={speed} setSpeed={setSpeed} pauseLength={pauseLength} setPauseLength={setPauseLength} />,
-    <StepGenerate key="generate" hasVoice={hasVoice} script={script} voiceProfile={voiceProfile} emotion={emotion} speed={speed} pauseLength={pauseLength} outputFormat={outputFormat} setGeneratedJob={setGeneratedJob} />,
-    <StepExport key="export" generatedJob={generatedJob} setGeneratedJob={setGeneratedJob} voiceProfile={voiceProfile} script={script} emotion={emotion} speed={speed} pauseLength={pauseLength} outputFormat={outputFormat} setOutputFormat={setOutputFormat} uploadedAudioUrl={uploadedAudioUrl} />,
+    <StepLanguageSelect key="language" language={language} setLanguage={setLanguage} selectedVoiceId={selectedVoiceId} setSelectedVoiceId={setSelectedVoiceId} setGeneratedJob={setGeneratedJob} setScript={setScript} setVoiceTranscriptPending={setVoiceTranscriptPending} voices={voices.data} />,
+    <StepVoiceSettings key="settings" emotion={emotion} setEmotion={setEmotion} voiceStyle={voiceStyle} setVoiceStyle={setVoiceStyle} speed={speed} setSpeed={setSpeed} pauseLength={pauseLength} setPauseLength={setPauseLength} />,
+    <StepGenerate key="generate" selectedVoiceId={selectedVoiceId} script={script} emotion={emotion} voiceStyle={voiceStyle} speed={speed} pauseLength={pauseLength} outputFormat={outputFormat} language={language} voiceTranscriptPending={voiceTranscriptPending} setGeneratedJob={setGeneratedJob} />,
+    <StepExport key="export" generatedJob={generatedJob} setGeneratedJob={setGeneratedJob} selectedVoiceId={selectedVoiceId} script={script} emotion={emotion} voiceStyle={voiceStyle} speed={speed} pauseLength={pauseLength} outputFormat={outputFormat} language={language} voiceTranscriptPending={voiceTranscriptPending} setOutputFormat={setOutputFormat} />,
   ];
 
   const stepStatus = (i: number) => {
-    if (i === 0) return hasVoice ? "done" : i === activeStep ? "active" : "pending";
-    if (i === 1) return script.trim().length > 0 ? "done" : i === activeStep ? "active" : "pending";
+    if (i === 0) return script.trim().length > 0 ? "done" : i === activeStep ? "active" : "pending";
+    if (i === 1) return Boolean(selectedVoiceId) ? "done" : i === activeStep ? "active" : "pending";
     if (i < activeStep) return "done";
     if (i === activeStep) return "active";
     return "pending";

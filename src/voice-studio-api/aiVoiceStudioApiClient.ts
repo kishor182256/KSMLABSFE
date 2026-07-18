@@ -28,20 +28,38 @@ export type RegisterVoiceInput = {
   description?: string;
 };
 
+export type VoiceTranscription = {
+  voice_id: string;
+  text: string;
+};
+
 export type GenerateSpeechInput = {
   voiceId: string;
   text: string;
   emotion: string;
+  styleLabel?: string;
+  styleReference?: string;
   speed: number;
   pauseSeconds?: number;
   qualityMode?: "fast" | "balanced" | "high";
   outputFormat?: "wav" | "mp3";
   engine?: string;
+  language?: string;
 };
 
 const parseResponse = async <T,>(response: Response): Promise<T> => {
   if (!response.ok) {
     const errorText = await response.text();
+    try {
+      const parsed = JSON.parse(errorText) as { detail?: unknown };
+      if (typeof parsed.detail === "string") {
+        throw new Error(parsed.detail);
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === "Error") {
+        throw error;
+      }
+    }
     throw new Error(errorText || `Request failed with status ${response.status}`);
   }
   return response.json() as Promise<T>;
@@ -73,20 +91,35 @@ export const registerVoice = async (input: RegisterVoiceInput): Promise<VoicePro
   return parseResponse(response);
 };
 
+export const transcribeVoiceSample = async (voiceId: string): Promise<VoiceTranscription> => {
+  const response = await fetch(`${API_BASE_URL}/voices/${voiceId}/transcribe`, {
+    method: "POST",
+  });
+  return parseResponse(response);
+};
+
 export const generateSpeech = async (input: GenerateSpeechInput): Promise<TextToSpeechJob> => {
+  const payload: Record<string, unknown> = {
+    voice_id: input.voiceId,
+    text: input.text,
+    emotion: input.emotion,
+    style_label: input.styleLabel,
+    style_reference: input.styleReference,
+    speed: input.speed,
+    pause_seconds: input.pauseSeconds ?? 0.8,
+    quality_mode: input.qualityMode || "balanced",
+    output_format: input.outputFormat || "wav",
+    language: input.language,
+  };
+
+  if (input.engine) {
+    payload.engine = input.engine;
+  }
+
   const response = await fetch(`${API_BASE_URL}/tts/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      voice_id: input.voiceId,
-      text: input.text,
-      engine: input.engine || "f5_tts",
-      emotion: input.emotion,
-      speed: input.speed,
-      pause_seconds: input.pauseSeconds ?? 0.8,
-      quality_mode: input.qualityMode || "balanced",
-      output_format: input.outputFormat || "wav",
-    }),
+    body: JSON.stringify(payload),
   });
   return parseResponse(response);
 };

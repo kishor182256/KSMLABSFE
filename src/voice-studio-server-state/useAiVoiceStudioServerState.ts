@@ -5,6 +5,7 @@ import {
   getHealth,
   listVoices,
   registerVoice,
+  transcribeVoiceSample,
   type GenerateSpeechInput,
   type RegisterVoiceInput,
 } from "../voice-studio-api/aiVoiceStudioApiClient";
@@ -45,5 +46,15 @@ export const useRegisterVoice = () => {
 export const useGenerateSpeech = () => {
   return useMutation({
     mutationFn: (input: GenerateSpeechInput) => generateSpeech(input),
+  });
+};
+
+export const useTranscribeVoiceSample = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (voiceId: string) => transcribeVoiceSample(voiceId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: voiceStudioQueryKeys.voices });
+    },
   });
 };
